@@ -422,6 +422,9 @@ def draft(blog: dict, brief: dict, workdir: Path) -> dict:
         "from its categories values according to the article's main subject. Preserve its spelling exactly. "
         "No subcategories, invented labels, Guides or Wellness fallback. Keep the category through "
         "Humanizer and final fact-check; do not change the configured taxonomy or invent archive URLs. "
+        "In TLDR and FAQ use everyday words: no dotted identifiers, API names with punctuation, "
+        "underscores, domain names, code or numbered steps. Put technical syntax only in the body. "
+        "Do not cite a URL containing literal parentheses; use other supplied supporting sources. "
         "tldr must be a concise direct answer summarizing the article, at most 600 characters. "
         "faq must contain EXACTLY FIVE distinct, topic-specific questions with useful direct answers. "
         "Each question is at most 240 characters; each answer at most 1200 characters. These feature "
@@ -432,10 +435,16 @@ def draft(blog: dict, brief: dict, workdir: Path) -> dict:
         "Use a lower-case hyphenated ASCII slug. The body MUST start with a "
         "useful introduction paragraph, NOT a heading, title, list, or image. Put section headings "
         "after the introduction. Include at least two inline external Markdown source links where "
-        "claims are made. Include at least publication.link_policy.internal_minimum DISTINCT "
+        "claims are made. For every inline link (internal or external), link only a short, descriptive "
+        "phrase or source name, never a whole sentence, recommendation, or claim. For example, link "
+        "the publisher name and leave what it recommends outside the link. Preserve short anchors "
+        "during Humanizer and fact-checking. Bibliographic source titles can be linked in full. "
+        "Include at least publication.link_policy.internal_minimum DISTINCT "
         "contextual internal destinations (default 2), each linked in a useful prose paragraph "
         "with a descriptive anchor and at least five surrounding words, not a link list. Use ONLY "
-        "supplied same-site URLs (homepage and configured product URL allowed); do not invent paths. "
+        "supplied same-site URLs (homepage and configured product URL allowed). Copy the exact "
+        "URL from internal_links, including its trailing slash and query. Do not invent paths, "
+        "link to sitemap files, or treat URLs mentioned only in evidence prose as candidates. "
         "When publication.product is configured, end the body with a final H2 section and a "
         "35+ word prose closing containing a Markdown link to its exact product.url. Make this a "
         "useful, topic-specific next step: relate the article's concrete advice to one or more "
@@ -443,7 +452,10 @@ def draft(blog: dict, brief: dict, workdir: Path) -> dict:
         "No generic sales pitch, forced endorsement, or capability inferred from a name, category, "
         "research page or wishful thinking. Product feature claims must stay within the configured "
         "verified_capabilities; description supplies context, not additional feature evidence. "
-        "For medical topics do not imply diagnosis, treatment or replacement of professional care. "
+        + ("This blog is tracking-only. Do not state or imply medical claims, diagnosis, causes, "
+           "treatment, clinical interpretation or care thresholds. "
+           if blog.get('tracking_only_review') is True else "")
+        + "Follow this blog's editorial scope and keep all claims grounded in the supplied evidence. "
         "Do not write a Sources section; the renderer appends the real bibliography after the closing. "
         "The structural validator cannot establish semantic relevance: you must ensure the closing "
         "genuinely helps with this topic and uses only verified capabilities. Before returning, "
@@ -457,7 +469,65 @@ def draft(blog: dict, brief: dict, workdir: Path) -> dict:
             "publication": _editorial_context(blog), "research": brief,
             "internal_links": internal, "homepage": homepage}, ensure_ascii=False)
     )
+    link_errors = {
+        'Draft contains a link not supplied by evidence or product configuration',
+        'Draft requires two supported inline source destinations',
+        'Draft contains an unsupported internal path',
+        'Draft links must use supplied absolute HTTP(S) URLs, not invented relative paths',
+        'Internal destination redirects to an unsupported destination',
+        'Internal destination is not an available HTML page',
+        'Internal destination could not be verified',
+        'Draft exceeds the 12 internal-destination validation bound',
+    }
     article = chat(prompt, Path(workdir), seconds=240, turns=2)["answer"]
+    try:
+        body = _validate_draft(blog, article, internal, sources)
+    except RuntimeError as exc:
+        feature_error = re.fullmatch(r'Article feature (tldr|question|answer) contains markup, links or unsafe content', str(exc))
+        if not feature_error and str(exc) not in link_errors and not re.fullmatch(
+                r'Draft requires \d+ distinct contextual internal destinations', str(exc)):
+            raise
+        if str(exc).startswith('Internal destination'):
+            valid = []
+            for item in internal[:24]:
+                url = item.get('url', '') if isinstance(item, dict) else item
+                if not isinstance(url, str) or not _public_url(url) or not _same_site(url, homepage):
+                    continue
+                try:
+                    _check_internal_destinations([url], homepage)
+                except RuntimeError:
+                    continue
+                valid.append(item)
+            prompt = prompt.split('Input:\n', 1)[0] + 'Input:\n' + json.dumps({
+                'publication': _editorial_context(blog), 'research': dict(brief, internal_links=valid),
+                'internal_links': valid, 'homepage': homepage}, ensure_ascii=False)
+            internal = valid
+        correction = (('The first draft failed feature validation: ' if feature_error else 'The first draft failed link validation: ') + str(exc) + '. '
+                      'Use plain sentences in the summary and FAQ, without any code or special formatting. '
+                      'Return a corrected complete article using the same evidence and constraints. '
+                      'Only use exact supplied internal HTML page URLs, retaining path, trailing slash '
+                      'and query. If live validation failed, pick other supplied pages.\n' + prompt)
+        article = chat(correction, Path(workdir), seconds=240, turns=2)["answer"]
+        body = _validate_draft(blog, article, internal, sources)
+    links = re.findall(r'(?<!!)\[[^\]]+\]\((https?://[^\s)]+)\)', body)
+    article['internal_links'] = internal
+    article['editorial_validation'] = {
+        'product_closing_required': _product_context(blog) is not None,
+        'internal_destinations_checked': True,
+        'semantic_quality': 'writer-obligation-not-deterministically-proven',
+    }
+    article['body_markdown'] = body + '\n'
+    linked_keys = {_url_key(url) for url in links}
+    article['sources'] = [{'url': s['url'], 'title': s['title']} for s in sources if _url_key(s['url']) in linked_keys]
+    article['published_at'] = datetime.now(timezone.utc).isoformat()
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / 'article.json').write_text(json.dumps(article, ensure_ascii=False, indent=2), encoding='utf-8')
+    (workdir / 'article.md').write_text(article['body_markdown'], encoding='utf-8')
+    return article
+
+
+def _validate_draft(blog: dict, article: dict, internal: list, sources: list) -> str:
     for field in ("title", "slug", "description", "body_markdown"):
         if not isinstance(article.get(field), str) or not article[field].strip():
             raise RuntimeError(f"Draft omitted {field}")
@@ -470,21 +540,4 @@ def draft(blog: dict, brief: dict, workdir: Path) -> dict:
     validate_article_features(article, required=True)
     validate_article(blog, article, internal=internal, sources=sources, check_links=True,
                      new_draft=True)
-    links = re.findall(r'(?<!!)\[[^\]]+\]\((https?://[^\s)]+)\)', body)
-    # Preserve observed candidates for the later structural publication gate. No
-    # provider call or re-research is necessary to reuse an accepted draft.
-    article['internal_links'] = internal
-    article['editorial_validation'] = {
-        'product_closing_required': _product_context(blog) is not None,
-        'internal_destinations_checked': True,
-        'semantic_quality': 'writer-obligation-not-deterministically-proven',
-    }
-    article["body_markdown"] = body + "\n"
-    linked_keys = {_url_key(url) for url in links}
-    article["sources"] = [{"url": s["url"], "title": s["title"]} for s in sources if _url_key(s["url"]) in linked_keys]
-    article["published_at"] = datetime.now(timezone.utc).isoformat()
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / "article.json").write_text(json.dumps(article, ensure_ascii=False, indent=2), encoding="utf-8")
-    (workdir / "article.md").write_text(article["body_markdown"], encoding="utf-8")
-    return article
+    return body

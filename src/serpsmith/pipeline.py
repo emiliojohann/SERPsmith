@@ -1,5 +1,6 @@
 """One explicit-effect pipeline for both manual and scheduled work."""
 import importlib
+import re
 import shutil
 import time
 import uuid
@@ -127,6 +128,68 @@ def followups(home, job_id, services=None):
                                  'attention': 'Unknown outcomes or exhausted retries require reconciliation; never republish' if pending else None})
 
 
+REJECTION_REASONS = {
+    'Configure product name, description and URL before publishing': 'product_config',
+    'Product URL must be a public HTTPS URL without credentials': 'product_config',
+    'Configure verified product capabilities before publishing': 'product_config',
+    'Research connection failed; no article researched': 'research_connection',
+    'No source-supported topic found within three bounded research rounds': 'research_evidence',
+    'Draft tables are not allowed; use prose, simple bullets or numbered lists': 'draft_tables',
+    'Draft failed tracking-only medical claims and care guidance review': 'draft_tracking_policy',
+    'Tracking-only editorial review was unavailable or did not return a clear verdict': 'draft_tracking_review_unavailable',
+    'Draft exceeds the 12 internal-destination validation bound': 'draft_links',
+    'Draft links must use supplied absolute HTTP(S) URLs, not invented relative paths': 'draft_links',
+    'Draft contains an unsupported internal path': 'draft_internal_path',
+    'Draft contains a link not supplied by evidence or product configuration': 'draft_links',
+    'Draft requires two supported inline source destinations': 'draft_links',
+    'Internal destination redirects to an unsupported destination': 'draft_links',
+    'Internal destination is not an available HTML page': 'draft_links',
+    'Internal destination could not be verified': 'draft_links',
+    'Shared image attempt/spend cap exhausted': 'image_budget',
+    'Approved image routes exhausted; no verified configured site-default image': 'image_routes',
+    'Artwork routes already exhausted for this job; refusing automatic replay': 'image_routes',
+    'Previous artwork effect requires reconciliation; refusing replay': 'image_reconcile',
+    'Publication outcome unknown; reconcile before any retry': 'publication_reconcile',
+    'Existing publication intent is unresolved; no replay': 'publication_reconcile',
+    'Push not confirmed on target; preserve checkout and intent': 'publication_reconcile',
+    'Live publication verification not confirmed': 'publication_verify',
+    'Live verification not confirmed within bounded deployment wait': 'publication_verify',
+    'Git blocked by pending Xcode license': 'git_xcode_license',
+    'Git version check failed': 'git_unavailable',
+    'Private path or credential-shaped content in article': 'publication_private_copy',
+}
+
+
+def rejection_reason(exc, message, research):
+    # A typed link rejection may carry diagnostics. Never forward its payload.
+    link_error = getattr(research, 'DraftLinkError', None)
+    if isinstance(link_error, type) and isinstance(exc, link_error):
+        return 'draft_links'
+    if re.fullmatch(r'Draft requires (?:[0-9]|1[0-2]) distinct contextual internal destinations', message):
+        return 'draft_links'
+    if re.fullmatch(r'Git operation failed: [a-z-]+', message):
+        return 'git_operation'
+    return REJECTION_REASONS.get(message, 'unexpected')
+
+
+def alert_rejection(store, blog, job_id, reason, publication, notifier):
+    # Called only under the job claim. Suppress the same condition on retry,
+    # including an interrupted send whose pending intent cannot be reconciled.
+    key = f'rejection:{job_id}:{reason}:{publication}'
+    if store.effect(key) is not None:
+        return
+    receipt = {'reason': reason, 'publication': publication}
+    store.save_effect(key, 'rejection', 'pending', receipt)
+    try:
+        result = notifier.deliver_rejection(blog, job_id, reason, publication)
+        status = {'delivered': 'succeeded', 'not_configured': 'not_configured'}.get(result.get('status'), 'unknown')
+        if status == 'succeeded' and type(result.get('message_id')) is int:
+            receipt['message_id'] = result['message_id']
+    except Exception:
+        status = 'unknown'
+    store.save_effect(key, 'rejection', status, receipt)
+
+
 def run_job(home, job_id, *, publish=False, services=None):
     """No external/provider actions at all without publish=True, even for preparation."""
     store = Store(home)
@@ -143,6 +206,8 @@ def run_job(home, job_id, *, publish=False, services=None):
     stage = job['stage']
     state['_attempts'] = int(state.get('_attempts', 0)) + 1
     state.pop('_next_retry_at', None)
+    live = False
+    publishing_now = False
 
     def save(next_stage, status='running'):
         nonlocal stage
@@ -152,6 +217,7 @@ def run_job(home, job_id, *, publish=False, services=None):
     try:
         existing = next((r for r in store.published(blog['id']) if r['job_id'] == job_id), None)
         if existing:
+            live = True
             cleanup(home, job_id)
             return followups(home, job_id, services)
         workdir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -188,17 +254,32 @@ def run_job(home, job_id, *, publish=False, services=None):
             if 'article' not in state:
                 state['article'] = services['research'].draft(blog, state['brief'], workdir)
                 save('images')
+            if blog.get('tracking_only_review') is True:
+                from .tracking_editorial import BLOCKED, fingerprint, review
+                digest = fingerprint(state['article'])
+                checked = state.get('tracking_only_review') or {}
+                if checked.get('fingerprint') != digest or checked.get('verdict') not in ('pass', 'blocked'):
+                    save('draft')
+                    checked = {'fingerprint': digest, 'verdict': review(state['article'], workdir)}
+                    state['tracking_only_review'] = checked
+                    save('draft')
+                if checked['verdict'] != 'pass':
+                    save('draft')
+                    raise RuntimeError(BLOCKED)
             if 'image' not in state:
                 # Interrupted image dispatches are never auto-replayed. Each reservation
                 # stays charged; adapter admission handles the same shared remaining cap.
                 state['image'] = services['images'].generate(blog, state['article'], workdir, store, job_id)
                 save('publication')
             store.save_effect('publication:' + job_id, 'publication', 'pending')
+            publishing_now = True
             state['receipt'] = services['publishing'].publish(blog, state['article'], state['image'], workdir, job_id)
+            publishing_now = False
             save('verify')
         verdict = services['publishing'].verify(blog, state['receipt'], state.get('article', {}), state.get('image', {}))
         if not confirmed(verdict):
             raise RuntimeError('Live publication verification not confirmed')
+        live = True
         receipt = state['receipt']
         receipt.setdefault('published_at', state.get('article', {}).get('published_at'))
         if not receipt['published_at']:
@@ -212,9 +293,15 @@ def run_job(home, job_id, *, publish=False, services=None):
         cleanup(home, job_id)
         return followups(home, job_id, services)
     except Exception as exc:
-        state['error'] = str(exc)[:2000]
+        message = str(exc)
+        state['error'] = message[:2000]
+        detail = getattr(exc, 'verification_detail', None)
+        if stage == 'verify' and detail is not None:
+            state['verification_detail'] = detail
         intent = store.effect('publication:' + job_id)
-        if intent and getattr(exc, 'dispatched', None) is False:
+        previous_intent_status = intent['status'] if intent else None
+        failed_before_dispatch = intent and getattr(exc, 'dispatched', None) is False
+        if failed_before_dispatch:
             store.save_effect('publication:' + job_id, 'publication', 'failed_before_dispatch',
                               {'error_type': type(exc).__name__})
             intent = store.effect('publication:' + job_id)
@@ -222,6 +309,18 @@ def run_job(home, job_id, *, publish=False, services=None):
         if status == 'failed':
             state['_next_retry_at'] = time.time() + float(load_settings(home).get('job_retry_seconds', 300))
         store.save_job(job_id, stage=stage, status=status, state=state)
+        try:
+            if live or previous_intent_status == 'succeeded':
+                publication = 'live'
+            elif state.get('receipt') or (previous_intent_status not in (None, 'failed_before_dispatch')
+                                          and not (publishing_now and failed_before_dispatch)):
+                publication = 'uncertain'
+            else:
+                publication = 'not_published'
+            reason = rejection_reason(exc, message, services.get('research'))
+            alert_rejection(store, blog, job_id, reason, publication, services['notify'])
+        except Exception:
+            pass  # Alert failures must not replace the original error or change retry policy.
         raise
     finally:
         store.release(job_id, owner)

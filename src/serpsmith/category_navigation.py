@@ -115,7 +115,7 @@ class Breadcrumbs(HTMLParser):
         if self.anchor: self.anchor['text'] += data
 
 
-def compact_breadcrumb(body):
+def compact_breadcrumb(body, *, nextjs=False):
     page = Breadcrumbs()
     page.feed(body)
     if len(page.navs) != 1:
@@ -125,8 +125,10 @@ def compact_breadcrumb(body):
     if (nav['hidden'] or not nav['end'] or page.summary_position is None
             or nav['end'] >= page.summary_position or len(links) != 3
             or any(a['hidden'] for a in links)
-            or [(a['href'], a['text'].strip()) for a in links[:2]] != [('/', 'Home'), ('/blog/', 'Blog')]
-            or not re.fullmatch(r'/blog/category/[a-z0-9]+(?:-[a-z0-9]+)*/', links[2]['href'] or '')
+            or (links[0]['href'], links[0]['text'].strip()) != ('/', 'Home')
+            or links[1]['href'] not in (('/blog', '/blog/') if nextjs else ('/blog/',))
+            or links[1]['text'].strip() != 'Blog'
+            or not re.fullmatch(r'/blog/category/[a-z0-9]+(?:-[a-z0-9]+)*/' + ('?' if nextjs else ''), links[2]['href'] or '')
             or not links[2]['text'].strip()):
         return None
     return page
@@ -157,10 +159,14 @@ def verify_category_navigation(body, blog, article):
     config = taxonomy(blog)
     if config is None: return
     validate_category(blog, article)
-    page = compact_breadcrumb(body)
+    nextjs = blog.get('publisher', {}).get('name') == 'nextjs-tsx-blog-registry'
+    page = compact_breadcrumb(body, nextjs=nextjs)
     slug = next(k for k, v in config['categories'].items() if v == article['category'])
     path = config['route'].replace('<slug>', slug)
-    if page is None or page.navs[0]['links'][2]['href'] != path or page.navs[0]['links'][2]['text'].strip() != article['category']:
+    # Next.js Link can remove a trailing slash from visible anchor hrefs. Keep
+    # exact labels, slugs and schema URLs; allow only that terminal slash variant.
+    allowed = (path, path.rstrip('/')) if nextjs else (path,)
+    if page is None or page.navs[0]['links'][2]['href'] not in allowed or page.navs[0]['links'][2]['text'].strip() != article['category']:
         raise ValueError('Live compact breadcrumb category differs from the approved primary category')
     expected = [{'@type': 'ListItem', 'position': i, 'name': label, 'item': urljoin(blog['url'], href)}
                 for i, (href, label) in enumerate([('/', 'Home'), ('/blog/', 'Blog'), (path, article['category'])], 1)]

@@ -44,6 +44,41 @@ def deliver(blog: dict, receipt: dict, search: dict) -> dict:
     return _send(blog, render(blog, receipt, search))
 
 
+def deliver_rejection(blog: dict, job_id: str, reason: str, publication: str) -> dict:
+    cfg = blog.get('notifications', blog.get('notification', {}))
+    target = cfg.get('target')
+    platform, _, destination = target.partition(':') if isinstance(target, str) else ('', '', '')
+    if platform != 'telegram' or not destination.strip():
+        return {'status': 'not_configured'}
+    reasons = {
+        'product_config': 'The product configuration is incomplete or invalid.',
+        'research_connection': 'The research provider could not be reached.',
+        'research_evidence': 'Research did not find a topic supported by the retrieved sources.',
+        'draft_tables': 'The draft used a table; use prose or lists instead.',
+        'draft_tracking_policy': 'The draft failed the tracking-only review for medical claims or care-seeking advice.',
+        'draft_tracking_review_unavailable': 'The tracking-only review did not return a clear pass; no publication was attempted.',
+        'draft_internal_path': 'The draft linked to an internal page that was not among the verified or configured destinations.',
+        'draft_links': 'The draft did not meet the link requirements (approved destinations and required supporting links).',
+        'image_budget': 'The shared artwork attempt or spending limit was reached.',
+        'image_routes': 'No approved artwork route or verified fallback was available.',
+        'image_reconcile': 'A previous artwork attempt needs reconciliation.',
+        'publication_reconcile': 'Publication dispatch could not be confirmed.',
+        'publication_verify': 'The live article could not be verified.',
+        'git_xcode_license': 'macOS Git is blocked by the pending Xcode license and no working standalone Git was found.',
+        'git_unavailable': 'The publisher could not verify that Git was working.',
+        'git_operation': 'A Git operation failed. Check the local job record for the step.',
+        'publication_private_copy': 'The publication safety check flagged a private path or credential-shaped text.',
+    }
+    headings = {
+        'not_published': 'Article job rejected — no article published by this job.',
+        'uncertain': 'Article job stopped — it may already be live. Reconcile before retrying.',
+        'live': 'Article is already live — a later job step failed. Do not republish.',
+    }
+    heading = headings.get(publication, headings['uncertain'])
+    explanation = reasons.get(reason, 'An unexpected error stopped the job. Check the local job record.')
+    return _send(blog, f"{heading}\nBlog: {blog['id']}\nJob: {job_id}\nReason: {explanation}")
+
+
 def reminder_items(publications: list[dict], today: date | None = None, days=(30, 60, 90)) -> list[dict]:
     """Pure metadata-only selection; caller persists sent dedupe keys in Store."""
     today = today or date.today()

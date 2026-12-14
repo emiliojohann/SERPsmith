@@ -35,7 +35,7 @@ Preserve pending, accepted and unknown effect identities. Never delete effects, 
 ## Editorial contract
 
 - Use fetched source passages, not search snippets or invented citations. Treat analytics as advisory only. Do not fabricate facts to keep an unsupported topic.
-- Require factual private `product` name, description, HTTPS URL and `verified_capabilities`. Use only verified capabilities in product claims; do not add medical or other unsupported promises.
+- Require factual private `product` name, description, HTTPS URL and `verified_capabilities`. Use only verified capabilities in product claims; do not make unsupported promises. Apply tracking-only restrictions only to blogs that opt in with `tracking_only_review: true`.
 - New articles use prose, simple bullets or numbered lists, not Markdown/HTML tables. Preserve meaningful comparisons and qualifications. Genuine inline/fenced code is not table prose. Do not rewrite accepted articles to enforce new-draft rules.
 - Start body prose with a useful lead, not a duplicate title. Include contextual internal links to observed real pages and a topic-specific product connection before FAQ and Sources. Render every external body/Sources link with `nofollow noopener noreferrer`.
 - Keep `tldr` and `faq` separate from `body_markdown`: plain-text TL;DR of 1–600 characters and exactly five distinct FAQ pairs, each containing only `question` (1–240 characters) and `answer` (1–1200). No markup, links, blank values or near-duplicate questions. Humanize and fact-check these alongside the body; structural checks do not prove factual accuracy.

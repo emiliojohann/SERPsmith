@@ -2,7 +2,7 @@
 
 SERPsmith is a Hermes-first application for researched blog publishing. It combines source-backed research, drafting and fact-checking, editorial artwork, Git-based publication, public-page verification, search submissions and completion messages in one durable workflow. Manual requests and scheduled articles share the same job store and spending controls.
 
-**v0.8.0-beta.1** is a beta: website integration and configured external accounts are required. Installation does not start publishing, register a background service or modify a website. See [agent operating instructions](SKILL.md) and the [license](LICENSE).
+**v0.8.0-beta.2** is a beta: website integration and configured external accounts are required. Installation does not start publishing, register a background service or modify a website. See [agent operating instructions](SKILL.md) and the [license](LICENSE).
 
 ## Install
 
@@ -50,6 +50,14 @@ New articles include a TL;DR styled from the site's author box and five accessib
 Opt in with private `publisher.category_navigation`: `categories` maps exactly five stable slugs to five distinct primary labels, and `route` specifies the archive pattern. The current compact breadcrumb verifier expects `/blog/category/<slug>/` archives. Optional `taxonomy_file` and `taxonomy_format` (`php` or `json`) compare a literal site allowlist with this configuration.
 
 Each new article must choose exactly one allowed label. The website must already implement the category archives, visible **Home > Blog > Category** trail above the TL;DR, matching BreadcrumbList and BlogPosting `articleSection`. Enabling the option does not create navigation or convert templates. Keep existing article URLs unchanged; unconfigured blogs are not assigned this taxonomy.
+
+### Optional article controls
+
+- Set `tracking_only_review` to `true` for a recordkeeping-only blog. A separate model reviews the supplied draft fields before artwork or publication. A missing or inconclusive verdict stops the job. This check does not inspect linked pages or certify the rendered website.
+- Set `image.alternate_media` to `true` to alternate requests for illustrations and photographs. The first request without a recorded prior medium is an illustration. This controls the prompt, not the resulting pixels.
+- If your template appends a notice inside the TL;DR paragraph, set `inline_tldr_notice` to its exact plain text. The authored `data-serpsmith-tldr="true"` span must be followed by one space and a sibling `<span data-serpsmith-notice="true">` containing the escaped notice before the paragraph and aside close. Use `inline_tldr_attribute` for a different `data-` attribute. This verifies existing markup; it does not insert a notice.
+- `publisher.verification_wait_seconds` sets the deployment retry window, capped at 300 seconds. If verification expires, check the public page before retrying the same job.
+- When notifications are configured, rejection alerts report the job and whether publication is uncertain. A different rejection reason can produce a separate alert for the same job.
 
 ## Private configuration and security
 

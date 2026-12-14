@@ -34,6 +34,17 @@ def validate_blog(blog):
     time.fromisoformat(blog['schedule']['time'])
     if any(type(d) is not int or not 0 <= d <= 6 for d in blog['schedule']['weekdays']):
         raise ValueError('Schedule weekdays must be integers 0..6')
+    if 'tracking_only_review' in blog and type(blog['tracking_only_review']) is not bool:
+        raise ValueError('tracking_only_review must be boolean')
+    if 'inline_tldr_notice' in blog:
+        notice = blog['inline_tldr_notice']
+        if not isinstance(notice, str) or not notice.strip():
+            raise ValueError('inline_tldr_notice must be nonempty text')
+    marker = blog.get('inline_tldr_attribute', 'data-serpsmith-notice')
+    if not isinstance(marker, str) or not re.fullmatch(r'data-[a-z][a-z0-9-]*', marker):
+        raise ValueError('Invalid inline TL;DR attribute')
+    if type(blog.get('image', {}).get('alternate_media', False)) is not bool:
+        raise ValueError('image.alternate_media must be boolean')
     return blog
 
 

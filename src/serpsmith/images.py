@@ -93,6 +93,15 @@ def _derivatives(source: Path, workdir: Path, width: int, height: int,
             "sha256": hashlib.sha256(primary.read_bytes()).hexdigest()}
 
 
+def _next_medium(blog, store):
+    if not blog.get('image', {}).get('alternate_media'):
+        return None
+    published = store.published(blog['id'])
+    previous = store.effect('artwork:' + published[0]['job_id']) if published else None
+    last = (previous or {}).get('receipt', {}).get('medium')
+    return 'photograph' if last == 'illustration' else 'illustration'
+
+
 def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
              *, correction_key: str | None = None, manual_request_id: str | None = None) -> dict:
     # Corrections retain the original job's ledger; only explicit approval gets a new bucket.
@@ -128,6 +137,11 @@ def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
               "plausible central subject with room for responsive crops. Article: " + article["title"] +
               ". Summary: " + article.get("description", "") + ". Site image direction: " +
               json.dumps({k: policy.get(k) for k in ("theme", "palette", "requirements")}, ensure_ascii=False))
+    medium = None if manual_request_id or correction_key else _next_medium(blog, store)
+    if medium == 'illustration':
+        prompt += '. Required medium: unmistakably hand-drawn editorial illustration, not a photograph. No people or devices. Depict one specific moment from the subject with tangible objects, texture and a strong visual metaphor. No text.'
+    elif medium == 'photograph':
+        prompt += '. Required medium: candid editorial photograph. Choose a moment that fits this article. Vary the activity, subject, setting and composition across photographs. Follow site-specific device preferences.'
     feedback = policy.get('feedback', [])
     if feedback:
         prompt += '. Site-specific owner feedback: ' + json.dumps(feedback, ensure_ascii=False)
@@ -182,6 +196,9 @@ def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
                                  "operation_id": operation["id"],
                                  "alt": "Editorial illustration for " + article["title"],
                                  "provenance": "generated", "earlier_attempts": failures}
+        if medium:
+            receipt['medium'] = medium
+            receipt['alt'] = 'Editorial ' + medium + ' for ' + article['title']
         store.save_effect(key, "artwork", "succeeded", receipt)
         (workdir / "image.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return receipt

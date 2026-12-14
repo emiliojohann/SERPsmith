@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import urllib.request
 from urllib.parse import urljoin, urlparse, urlsplit, unquote, unquote_plus, parse_qs, urlencode
 from collections.abc import Mapping
@@ -27,15 +28,32 @@ from .research import _same_site, _url_key, validate_article
 
 
 class PublicationError(RuntimeError):
-    def __init__(self, message, *, dispatched=None):
+    def __init__(self, message, *, dispatched=None, verification_detail=None):
         super().__init__(message)
         self.dispatched = dispatched
+        self.verification_detail = verification_detail
+
+
+def _git_binary():
+    if sys.platform != 'darwin':
+        return 'git'
+    probe = subprocess.run(['git', '--version'], capture_output=True, text=True, timeout=10)
+    if probe.returncode == 0:
+        return 'git'
+    if probe.returncode == 69 and 'xcode license' in probe.stderr.lower():
+        fallback = Path('/Library/Developer/CommandLineTools/usr/bin/git')
+        if fallback.is_file() and os.access(fallback, os.X_OK):
+            alternate = subprocess.run([str(fallback), '--version'], capture_output=True, text=True, timeout=10)
+            if alternate.returncode == 0:
+                return str(fallback)
+        raise PublicationError('Git blocked by pending Xcode license')
+    raise PublicationError('Git version check failed')
 
 
 def _git(root, *args):
-    result = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c',
+    result = subprocess.run([_git_binary(), '-c', 'core.hooksPath=/dev/null', '-c',
                              'commit.gpgsign=false', '-c', 'user.name=SERPsmith',
-                             '-c', 'user.email=publisher@localhost', '-C', str(root), *args],
+                             '-c', 'user.email=', '-C', str(root), *args],
                             capture_output=True, text=True, timeout=120,
                             env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
     if result.returncode:
@@ -165,6 +183,19 @@ def _php(value):
     return "'" + str(value).replace('\\', '\\\\').replace("'", "\\'") + "'"
 
 
+def _check_public_copy(article):
+    fields = ('title', 'description', 'body_markdown', 'tldr', 'faq')
+    public_copy = '\n'.join(str(article.get(k, '')) for k in fields)
+    if re.search(r'/Users/|BEGIN (?:RSA |EC )?PRIVATE KEY|\bsk-[A-Za-z0-9_-]{20,}|\bAIza[A-Za-z0-9_-]{20,}', public_copy):
+        raise PublicationError('Private path or credential-shaped content in article')
+    # MSD Manual uses /home/ for its public consumer edition. Ignore that one
+    # path segment only in a well-formed Markdown destination on its exact host.
+    body = re.sub(r'(\]\(https://www\.msdmanuals\.com)/home/(?=[a-z0-9-]+(?:/[a-z0-9-]+)*/?\))',
+                  r'\1/', str(article.get('body_markdown', '')))
+    if '/home/' in body or any('/home/' in str(article.get(k, '')) for k in fields if k != 'body_markdown'):
+        raise PublicationError('Private path or credential-shaped content in article')
+
+
 def _render_article(blog, article, *, jsx=False, style=None, stylesheet_href=None, runtime_href=None):
     """Author-styled summary before prose; homepage-styled FAQ immediately before Sources."""
     from .research import validate_article_features
@@ -240,9 +271,7 @@ def _prepare(checkout, blog, article, image):
         assets.append((relative, webpath, hashlib.sha256(dest.read_bytes()).hexdigest()))
     day = date.fromisoformat(article['published_at'][:10])
     display = day.strftime('%B %d, %Y').replace(' 0', ' ')
-    public_copy = '\n'.join(str(article.get(k, '')) for k in ('title', 'description', 'body_markdown', 'tldr', 'faq'))
-    if re.search(r'/Users/|/home/|BEGIN (?:RSA |EC )?PRIVATE KEY|\bsk-[A-Za-z0-9_-]{20,}|\bAIza[A-Za-z0-9_-]{20,}', public_copy):
-        raise PublicationError('Private path or credential-shaped content in article')
+    _check_public_copy(article)
     from .article_features import site_style, create_stylesheet, create_faq_runtime
     from .research import validate_article_features
     style = site_style(checkout, cfg)
@@ -419,8 +448,13 @@ def reconcile(blog: dict, job: dict, workdir: Path) -> dict | None:
 
 
 class _Page(HTMLParser):
-    def __init__(self):
+    _VOID = frozenset(('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+                       'link', 'meta', 'param', 'source', 'track', 'wbr'))
+
+    def __init__(self, *, explicit_body=False):
         super().__init__()
+        self.explicit_body = explicit_body
+        self.body_count = 0
         self.canonical, self.images, self.social, self.text = [], [], [], []
         self.stylesheets = []
         self.faq_scripts = []
@@ -434,7 +468,7 @@ class _Page(HTMLParser):
         self.faq_decoration_depth = 0
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        self.depth += 1 if tag not in ('img', 'meta', 'link', 'br', 'hr', 'input', 'source') else 0
+        self.depth += 1 if tag not in self._VOID else 0
         if tag in ('script', 'style'):
             self.noncontent_depth += 1
         # A decorative plus and a text-free SVG chevron are equivalent controls,
@@ -442,7 +476,9 @@ class _Page(HTMLParser):
         if (a.get('aria-hidden') == 'true'
                 and 'serpsmith-faq-icon' in (a.get('class') or '').split()):
             self.faq_decoration_depth = self.depth
-        if tag == 'article' or 'post-content' in a.get('class', '').split():
+        if ((self.explicit_body and a.get('data-serpsmith-body') == 'true') or
+                (not self.explicit_body and (tag == 'article' or 'post-content' in (a.get('class') or '').split()))):
+            self.body_count += 1
             self.article_depth = self.depth
         elif self.article_depth and tag in ('p', 'h1', 'h2', 'h3', 'ul', 'ol', 'pre', 'blockquote'):
             self.body_tags.append(tag)
@@ -463,6 +499,10 @@ class _Page(HTMLParser):
         if tag == 'meta' and a.get('name', '').lower() in ('robots', 'googlebot') and 'noindex' in a.get('content', '').lower():
             self.noindex = True
     def handle_endtag(self, tag):
+        # HTMLParser emits an end event for XHTML-style void tags, including
+        # React's <link/> inside an article. They never opened a scope.
+        if tag in self._VOID:
+            return
         if self.depth == self.faq_decoration_depth:
             self.faq_decoration_depth = 0
         if tag in ('script', 'style'):
@@ -559,20 +599,27 @@ def verify(blog: dict, receipt: dict, article: dict, image: dict) -> dict:
     """Allow bounded deployment propagation; retry reads, never publication or images."""
     import time
     from urllib.error import HTTPError, URLError
-    deadline = time.monotonic() + min(180, max(0, float(blog.get('publisher', {}).get('verification_wait_seconds', 180))))
+    deadline = time.monotonic() + min(300, max(0, float(blog.get('publisher', {}).get('verification_wait_seconds', 300))))
     delays = (5, 10, 15, 20, 30, 40)
-    for attempt in range(len(delays) + 1):
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             return _verify_once(blog, receipt, article, image)
         except HTTPError as exc:
             if exc.code not in (404, 429, 500, 502, 503, 504):
                 raise
-        except (URLError, PublicationError):
-            pass
-        if attempt == len(delays) or time.monotonic() >= deadline:
+            reason = f'HTTP {exc.code}'
+        except URLError:
+            reason = 'network error'
+        except PublicationError:
+            reason = 'live content or asset check did not match'
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
-        time.sleep(min(delays[attempt], max(0, deadline - time.monotonic())))
-    raise PublicationError('Live verification not confirmed within bounded deployment wait')
+        time.sleep(min(delays[min(attempt - 1, len(delays) - 1)], remaining))
+    raise PublicationError('Live verification not confirmed within bounded deployment wait',
+                           verification_detail={'attempts': attempt, 'last_failure': reason})
 
 
 def _verify_feature_stylesheet(page: _Page, headers, receipt: dict, base: str) -> None:
@@ -640,6 +687,17 @@ def _verify_faq_runtime(page: _Page, headers, receipt: dict, base: str) -> None:
         raise PublicationError('FAQ runtime bytes or JavaScript MIME differ')
 
 
+def _without_inline_notice(markup, blog, notice):
+    marker = blog.get('inline_tldr_attribute', 'data-serpsmith-notice')
+    suffix = (f'</span> <span {marker}="true">' +
+              html.escape(notice).replace('&#x27;', '&#039;') + '</span></p></aside>')
+    if (markup.count(marker + '=') != 1 or markup.count(suffix) != 1
+            or not re.search(r'<span data-serpsmith-tldr="true">(?:(?!</?(?:p|aside)\b).)*?'
+                             + re.escape(suffix), markup, re.S)):
+        raise PublicationError('Configured inline safety notice missing or changed')
+    return markup.replace(suffix, '</span></p></aside>', 1)
+
+
 def _verify_once(blog: dict, receipt: dict, article: dict, image: dict) -> dict:
     body, headers, final = _fetch(receipt['url'])
     page = _Page()
@@ -662,7 +720,8 @@ def _verify_once(blog: dict, receipt: dict, article: dict, image: dict) -> dict:
     try:
         verify_features(body.decode('utf-8'), article, receipt['url'],
                         sources_label=blog.get('publisher', {}).get('sources_header_label', 'Sources'),
-                        require_sources=blog.get('publisher', {}).get('show_sources', True))
+                        require_sources=blog.get('publisher', {}).get('show_sources', True),
+                        nextjs=blog.get('publisher', {}).get('name') == 'nextjs-tsx-blog-registry')
         from .category_navigation import verify_category_navigation
         verify_category_navigation(body.decode('utf-8'), blog, article)
     except (ValueError, RuntimeError) as exc:
@@ -673,7 +732,12 @@ def _verify_once(blog: dict, receipt: dict, article: dict, image: dict) -> dict:
         _verify_faq_runtime(page, headers, receipt, blog['url'])
     attribution = blog.get('publisher', {}).get('rendered_link_attribution')
     link_page = page
-    if attribution is not None:
+    if attribution is not None and blog.get('publisher', {}).get('name') == 'nextjs-tsx-blog-registry':
+        link_page = _Page(explicit_body=True)
+        link_page.feed(body.decode('utf-8'))
+        if link_page.body_count != 1 or link_page.article_depth:
+            raise PublicationError('Public article link container missing or ambiguous')
+    elif attribution is not None:
         # PHP templates also contain unrelated author/related-post article cards.
         # Compare exact anchor multiplicities only inside the primary article body.
         containers = re.findall(
@@ -684,7 +748,14 @@ def _verify_once(blog: dict, receipt: dict, article: dict, image: dict) -> dict:
         link_page = _Page()
         link_page.feed(containers[0])
     _verify_article_links(link_page, expected, blog['url'], attribution)
-    if normalize(' '.join(expected.text)) not in normalize(' '.join(page.article_text)):
+    comparison = page
+    notice = blog.get('inline_tldr_notice')
+    if notice and article.get('tldr'):
+        # Compare the authored text without only the configured template suffix.
+        markup = body.decode('utf-8')
+        comparison = _Page()
+        comparison.feed(_without_inline_notice(markup, blog, notice))
+    if normalize(' '.join(expected.text)) not in normalize(' '.join(comparison.article_text)):
         raise PublicationError('Public full article content differs from expected draft')
     if not page.body_tags or page.body_tags[0] != 'p':
         raise PublicationError('Public article body does not start with a paragraph')

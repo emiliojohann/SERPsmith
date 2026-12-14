@@ -768,7 +768,7 @@ def _verify_feature_order(body, article, sources_label, require_sources):
         raise ValueError('Live final product section must contain content before the FAQ')
 
 
-def verify_features(body: str, article: dict, canonical: str, *, sources_label='Sources', require_sources=True) -> None:
+def verify_features(body: str, article: dict, canonical: str, *, sources_label='Sources', require_sources=True, nextjs=False) -> None:
     from .research import validate_article_features
     if not validate_article_features(article, required=False):
         return
@@ -778,7 +778,7 @@ def verify_features(body: str, article: dict, canonical: str, *, sources_label='
     if page.summary_count != 1 or norm(''.join(page.summary)) != norm('TL;DR' + article['tldr']):
         raise ValueError('Live branded TL;DR is missing or differs')
     from .category_navigation import compact_breadcrumb
-    navigation_ok = ('back' in page.events and page.events.index('back') < page.events.index('summary')) or compact_breadcrumb(body) is not None
+    navigation_ok = ('back' in page.events and page.events.index('back') < page.events.index('summary')) or compact_breadcrumb(body, nextjs=nextjs) is not None
     if (not navigation_ok or 'body' not in page.events or page.events.index('summary') > page.events.index('body')):
         raise ValueError('Live TL;DR must follow Back to Blog or compact breadcrumbs and precede article content')
     if page.faq_count != 1 or page.detail_count != 5 or len(page.questions) != 5 or len(page.answers) != 5:
