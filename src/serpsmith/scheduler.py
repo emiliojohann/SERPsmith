@@ -37,7 +37,7 @@ def tick(home, *, publish=False, at=None):
             continue
         key = f"slot:{blog['id']}:{local.date().isoformat()}:{blog['schedule']['time']}"
         job = store.create_job(blog['id'], kind='scheduled', request_key=key)
-        safe_retry = (job['status'] == 'failed'
+        safe_retry = (job['status'] == 'failed' and not job['state'].get('_visual_stop')
                       and int(job['state'].get('_attempts', 0)) < int(settings.get('job_retry_attempts', 3))
                       and float(job['state'].get('_next_retry_at', 0)) <= at.timestamp())
         if publish and (job['status'] == 'queued' or safe_retry):

@@ -2,7 +2,7 @@
 
 SERPsmith is a Hermes-first application for researched blog publishing. It combines source-backed research, drafting and fact-checking, editorial artwork, Git-based publication, public-page verification, search submissions and completion messages in one durable workflow. Manual requests and scheduled articles share the same job store and spending controls.
 
-**v0.8.0-beta.2** is a beta: website integration and configured external accounts are required. Installation does not start publishing, register a background service or modify a website. See [agent operating instructions](SKILL.md) and the [license](LICENSE).
+**v0.8.0-beta.3** is a beta: website integration and configured external accounts are required. Installation does not start publishing, register a background service or modify a website. See [agent operating instructions](SKILL.md) and the [license](LICENSE).
 
 ## Install
 
@@ -112,6 +112,8 @@ With `--publish`, ticks also process safe post-publication follow-ups and due re
 ## Artwork and spending
 
 Artwork tries the configured fixed route order: dedicated OpenAI 2.6 API, dedicated OpenAI 2.5 API, then the Hermes-managed Codex subscription image provider. Availability, entitlement and compatible Hermes/plugin contracts are prerequisites, not guarantees. The application does not switch global Hermes providers.
+
+Before scheduled publication, an independent Hermes vision request inspects the final hero and social images together for topic fit, realistic product use, composition and site requirements. The configured vision service receives the images, article context and image guidance. If review rejects generated artwork, the scheduler requests a different concept within the same article and monthly limits. Each replacement needs a fresh pass on both crops. An unavailable or unclear review pauses publication and retries reuse the saved artwork. Changes to either image or the brief require a fresh verdict. This check cannot guarantee factual or visual accuracy.
 
 Automatic artwork shares a maximum of four attempts per article across initial and correction work. Defaults are a $2 article admission cap and $50 UTC-month cap, configurable in `settings.json`. Failed, pending and unknown attempts remain charged conservatively. Reservations estimate cost; they are not a provider-enforced billing ceiling. An optional site-default fallback must be explicitly configured with a matching hash; it is not silently substituted for a personally requested new image.
 

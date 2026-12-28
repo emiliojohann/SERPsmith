@@ -103,7 +103,13 @@ def _next_medium(blog, store):
 
 
 def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
-             *, correction_key: str | None = None, manual_request_id: str | None = None) -> dict:
+             *, correction_key: str | None = None, manual_request_id: str | None = None,
+             visual_round: int | None = None) -> dict:
+    if visual_round is not None:
+        if manual_request_id or correction_key or visual_round not in (1, 2, 3):
+            raise ValueError('Invalid scheduled artwork correction')
+        correction_key = f'auto-visual-v1-{visual_round}'
+        workdir = Path(workdir) / correction_key
     # Corrections retain the original job's ledger; only explicit approval gets a new bucket.
     if manual_request_id is not None:
         authorization = store.manual_image_request(manual_request_id, job_id)
@@ -133,11 +139,22 @@ def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
             raise RuntimeError("Previous artwork effect requires reconciliation; refusing replay")
         raise RuntimeError("Artwork routes already exhausted for this job; refusing automatic replay")
     prompt = ("Create original editorial artwork supporting this article. No title text, captions, "
-              "watermarks, fabricated UI claims, or unnecessary accessories. Favor a clear, physically "
+              "watermarks, fabricated UI claims, or unnecessary accessories. For a digital task, show its "
+              "result rather than a lookalike device, paper substitute or childish props. Favor a clear, physically "
               "plausible central subject with room for responsive crops. Article: " + article["title"] +
               ". Summary: " + article.get("description", "") + ". Site image direction: " +
               json.dumps({k: policy.get(k) for k in ("theme", "palette", "requirements")}, ensure_ascii=False))
     medium = None if manual_request_id or correction_key else _next_medium(blog, store)
+    if visual_round is not None:
+        original = store.effect('artwork:' + job_id)
+        medium = original['receipt'].get('medium')
+        concepts = (
+            'Show the concrete result of the task in a close-up, without people or devices.',
+            'Use a top-down comparison of two states of the same subject, with one meaningful difference.',
+            'Show the setting of a specific everyday example in a wide scene with its key object in the foreground.',
+        )
+        prompt += ('. New concept, not a variation. Change the focal subject and composition. '
+                   + concepts[visual_round - 1] + ' Respect all site and medium constraints. No mock screens or lettering.')
     if medium == 'illustration':
         prompt += '. Required medium: unmistakably hand-drawn editorial illustration, not a photograph. No people or devices. Depict one specific moment from the subject with tangible objects, texture and a strong visual metaphor. No text.'
     elif medium == 'photograph':
@@ -210,7 +227,7 @@ def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
                               else "failed", {"attempts": failures})
         raise RuntimeError('Manual image routes unavailable/exhausted; approval remains bounded')
     # A default is only permissible when explicitly configured and hash-bound.
-    fallback = policy.get("fallback", {})
+    fallback = {} if visual_round is not None else policy.get("fallback", {})
     if fallback.get("path") and fallback.get("sha256"):
         source = Path(fallback["path"]).expanduser()
         if hashlib.sha256(source.read_bytes()).hexdigest() != fallback["sha256"]:
@@ -224,4 +241,6 @@ def generate(blog: dict, article: dict, workdir: Path, store, job_id: str,
         return receipt
     store.save_effect(key, "artwork", "unknown" if any(f["status"] == "unknown" for f in failures) else "failed",
                       {"attempts": failures})
+    if visual_round is not None and not failures:
+        raise RuntimeError('Shared image attempt/spend cap exhausted')
     raise RuntimeError("Approved image routes exhausted; no verified configured site-default image")

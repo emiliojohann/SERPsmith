@@ -145,6 +145,8 @@ REJECTION_REASONS = {
     'Internal destination redirects to an unsupported destination': 'draft_links',
     'Internal destination is not an available HTML page': 'draft_links',
     'Internal destination could not be verified': 'draft_links',
+    'Artwork rejected by visual review': 'visual_blocked',
+    'Artwork visual review unavailable or inconclusive': 'visual_unavailable',
     'Shared image attempt/spend cap exhausted': 'image_budget',
     'Approved image routes exhausted; no verified configured site-default image': 'image_routes',
     'Artwork routes already exhausted for this job; refusing automatic replay': 'image_routes',
@@ -270,6 +272,10 @@ def run_job(home, job_id, *, publish=False, services=None):
                 # Interrupted image dispatches are never auto-replayed. Each reservation
                 # stays charged; adapter admission handles the same shared remaining cap.
                 state['image'] = services['images'].generate(blog, state['article'], workdir, store, job_id)
+                save('publication')
+            if job['kind'] == 'scheduled':
+                from .visual_review import review_scheduled
+                review_scheduled(blog, state, store, job_id, workdir, services['images'], save)
                 save('publication')
             store.save_effect('publication:' + job_id, 'publication', 'pending')
             publishing_now = True

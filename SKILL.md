@@ -45,6 +45,8 @@ Preserve pending, accepted and unknown effect identities. Never delete effects, 
 
 ## Artwork and image-only requests
 
+Scheduled publication requires a configured Hermes vision service to review the final article and social images. A rejection can trigger a different concept within the original limits. An unavailable or inconclusive review stops publication; restore vision access and retry the same saved images. Do not bypass a terminal stop with a new job or reset the spending ledger.
+
 Follow the fixed dedicated OpenAI 2.6 API → dedicated OpenAI 2.5 API → Hermes-managed Codex subscription route order. Dedicated API keys require macOS Keychain; subscription fallback requires a compatible authenticated Hermes image provider. Do not change global provider configuration or use the image key for research.
 
 Automatic artwork shares the original job's four-attempt maximum and article/monthly admission budgets. Failed, pending and unknown attempts remain charged. Honor private image dimensions, theme, palette, requirements and feedback; inspect actual pixels when image review is requested. Do not invent repeated paid aesthetic iterations. A configured hash-bound default is an explicit fallback, not a newly generated candidate.

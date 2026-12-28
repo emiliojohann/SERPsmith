@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.8.0-beta.3
+
+SERPsmith now reviews artwork before scheduled publication, requests a different concept when an image is rejected, and closes database connections promptly during long-running publishing sessions.
+
+### Artwork quality
+
+- Review the final article image and social preview together for relevance, realistic product use, legible text, plausible anatomy and framing.
+- Require a clear pass on both images before scheduled publication. Changing either crop or the review brief requires a fresh verdict.
+
+### Automatic artwork recovery
+
+- Request a new concept within the existing attempt and spending limits. Do not resubmit identical rejected crops for another verdict.
+- Reuse the saved images when retrying an unavailable or inconclusive review, without buying another image.
+- Stop automatic retries when no eligible replacement remains. Alerts distinguish rejected artwork from an unavailable review service.
+
+### Publishing reliability
+
+- Close SQLite connections after each operation to prevent file descriptor exhaustion from interrupting scheduled publishing.
+- Expand regression coverage for artwork replacement, duplicate detection, spending limits and database connection cleanup.
+
+Scheduled image review requires a configured Hermes vision service and may incur usage charges. Visual review can catch common defects but does not guarantee accuracy.
+
 ## v0.8.0-beta.2
 
 SERPsmith now gives you clearer feedback when an article stops and more time to verify a deployment before asking you to investigate.

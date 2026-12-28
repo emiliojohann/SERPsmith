@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from .config import load_settings
@@ -18,7 +18,7 @@ class Store:
         self.home = Path(home)
         self.path = self.home / 'data' / 'serpsmith.sqlite'
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with self.connect() as db:
+        with self._session() as db:
             db.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, blog_id TEXT NOT NULL,
@@ -46,6 +46,12 @@ class Store:
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
         return db
+
+    @contextmanager
+    def _session(self):
+        # SQLite's context manager commits or rolls back, but never closes.
+        with closing(self.connect()) as db, db:
+            yield db
 
     @contextmanager
     def transaction(self):
@@ -85,7 +91,7 @@ class Store:
             return self.job(db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone())
 
     def get_job(self, job_id):
-        with self.connect() as db:
+        with self._session() as db:
             return self.job(db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone())
 
     def save_job(self, job_id, *, stage, status, state):
@@ -97,12 +103,12 @@ class Store:
         return self.get_job(job_id)
 
     def list_jobs(self, limit=20):
-        with self.connect() as db:
+        with self._session() as db:
             return [self.job(row) for row in db.execute('SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?', (limit,))]
 
     def followup_jobs(self):
         """Durable publication-backed work only, never legacy URL imports."""
-        with self.connect() as db:
+        with self._session() as db:
             return [self.job(row) for row in db.execute(
                 "SELECT j.* FROM jobs j JOIN publications p ON p.job_id=j.id "
                 "WHERE j.status != 'succeeded'")]
@@ -153,7 +159,7 @@ class Store:
 
     def manual_image_request(self, manual_request_id, job_id):
         """Validate explicit authorization before any generation side effects."""
-        with self.connect() as db:
+        with self._session() as db:
             row = db.execute('SELECT * FROM manual_image_requests WHERE id=?', (manual_request_id,)).fetchone()
             if not row or row['job_id'] != job_id:
                 raise ValueError('Unknown manual image authorization or original job mismatch')
@@ -220,7 +226,7 @@ class Store:
             db.execute('UPDATE images SET status=?, charged_usd=? WHERE id=?', (final_status, charged, operation_id))
 
     def published(self, blog_id=None):
-        with self.connect() as db:
+        with self._session() as db:
             sql = 'SELECT * FROM publications' + (' WHERE blog_id=?' if blog_id else '') + ' ORDER BY published_at DESC'
             rows = db.execute(sql, (blog_id,) if blog_id else ()).fetchall()
             return [dict(row) | {'provenance': json.loads(row['provenance'])} for row in rows]
@@ -264,7 +270,7 @@ class Store:
         return {'seeded_articles': added, 'skipped_nonarticle_urls': skipped, 'imported_jobs': 0, 'imported_effects': 0}
 
     def effect(self, key):
-        with self.connect() as db:
+        with self._session() as db:
             row = db.execute('SELECT * FROM effects WHERE key=?', (key,)).fetchone()
             return dict(row) | {'receipt': json.loads(row['receipt'])} if row else None
 

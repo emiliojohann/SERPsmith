@@ -59,6 +59,8 @@ def deliver_rejection(blog: dict, job_id: str, reason: str, publication: str) ->
         'draft_tracking_review_unavailable': 'The tracking-only review did not return a clear pass; no publication was attempted.',
         'draft_internal_path': 'The draft linked to an internal page that was not among the verified or configured destinations.',
         'draft_links': 'The draft did not meet the link requirements (approved destinations and required supporting links).',
+        'visual_blocked': 'Visual review rejected the artwork. Automatic replacements stopped; a new image is needed.',
+        'visual_unavailable': 'Visual review could not confirm both images. Check vision access before retrying.',
         'image_budget': 'The shared artwork attempt or spending limit was reached.',
         'image_routes': 'No approved artwork route or verified fallback was available.',
         'image_reconcile': 'A previous artwork attempt needs reconciliation.',
